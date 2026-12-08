@@ -1,8 +1,4 @@
 :!features/docs/*.*
 :!features/step_definitions/*.*
 features/step_definitions/world.js
-:!.docker/scripts/*.*
-:!.docker/db.yml
-:!.docker/db-ci.yml
-:!.docker/Dockerfile
 *
