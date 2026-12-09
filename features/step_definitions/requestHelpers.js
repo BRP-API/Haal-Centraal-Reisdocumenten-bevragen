@@ -1,6 +1,8 @@
 const { createGegevensgroepAutorisatie } = require('./autorisatie');
 const { toDateOrString } = require('./brpDatum');
-const axios = require('axios');
+const should = require('chai').should();
+const http = require('node:http');
+const https = require('node:https');
 
 function createHeaders(dataTable, extraHeaders) {
     let headers = {};
@@ -92,22 +94,23 @@ function createRequestBody(dataTable, baseUrl = undefined) {
 }
 
 async function getOAuthAccessToken(accessTokenUrl, oAuthSettings) {
-    const config = {
-        method: 'post',
-        url: accessTokenUrl,
-        headers: { 'content-type': 'application/x-www-form-urlencoded'},
-        data: new URLSearchParams({
-            grant_type: 'client_credentials',
-            client_id: oAuthSettings.clientId,
-            client_secret: oAuthSettings.clientSecret,
-            scope: oAuthSettings.scopes,
-            resourceServer: oAuthSettings.resourceServer
-        })
-    };
-
     try {
-        const response = await axios(config);
-        return response.data.access_token
+        const response = await fetch(accessTokenUrl, {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+                grant_type: 'client_credentials',
+                client_id: oAuthSettings.clientId,
+                client_secret: oAuthSettings.clientSecret,
+                scope: oAuthSettings.scopes,
+                resourceServer: oAuthSettings.resourceServer
+            })
+        });
+        if(!response.ok) {
+            throw new Error(`${accessTokenUrl} returns ${response.status}: ${await response.text()}`);
+        }
+        const data = await response.json();
+        return data.access_token;
     }
     catch(e) {
         globalThis.logger.error(e);
@@ -171,22 +174,104 @@ function addDefaultAutorisatieSettings(context, afnemerID) {
     }
 }
 
-async function sendRequest(config) {
+function trimSlashesEnd(value) {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === '/') {
+        end--;
+    }
+    return value.slice(0, end);
+}
+
+function trimSlashesStart(value) {
+    let start = 0;
+    while (start < value.length && value[start] === '/') {
+        start++;
+    }
+    return value.slice(start);
+}
+
+function combineUrl(baseUrl, url) {
+    return url
+        ? `${trimSlashesEnd(baseUrl)}/${trimSlashesStart(url)}`
+        : baseUrl;
+}
+
+// Parse de response body als JSON. Valt terug op de ruwe tekst als de body geen geldige JSON is
+// (bijv. een lege body of een HTML-foutpagina).
+function parseBody(text) {
     try {
-        return await axios(config);
+        return JSON.parse(text);
+    }
+    catch {
+        return text;
+    }
+}
+
+async function sendWithFetch(config) {
+    const response = await fetch(config.url, {
+        method: config.method,
+        headers: config.headers,
+        body: config.body
+    });
+
+    return {
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        data: parseBody(await response.text())
+    };
+}
+
+// fetch volgt de Fetch-standaard en weigert de methodes CONNECT, TRACE en TRACK
+// ("TypeError: 'TRACE' HTTP method is unsupported"). Om te testen dat de API deze methodes
+// afwijst, worden ze via node:http(s) verstuurd.
+const FETCH_FORBIDDEN_METHODS = new Set(['CONNECT', 'TRACE', 'TRACK']);
+
+function sendWithNodeHttp(config) {
+    const url = new URL(config.url);
+    const client = url.protocol === 'https:' ? https : http;
+
+    return new Promise((resolve, reject) => {
+        const request = client.request(url, { method: config.method, headers: config.headers }, response => {
+            const chunks = [];
+            response.on('data', chunk => chunks.push(chunk));
+            response.on('end', () => resolve({
+                status: response.statusCode,
+                headers: response.headers,
+                data: parseBody(Buffer.concat(chunks).toString('utf8'))
+            }));
+            response.on('error', reject);
+        });
+        request.on('error', reject);
+        request.end(config.body);
+    });
+}
+
+// fetch gooit (anders dan axios) geen exception bij een 4xx/5xx status, alleen bij netwerkfouten.
+// De response wordt gemapt naar { status, headers, data } zodat de step definitions ongewijzigd blijven.
+async function sendRequest(config) {
+    const requestConfig = {
+        ...config,
+        body: config.data === undefined ? undefined : JSON.stringify(config.data)
+    };
+
+    try {
+        return FETCH_FORBIDDEN_METHODS.has(config.method)
+            ? await sendWithNodeHttp(requestConfig)
+            : await sendWithFetch(requestConfig);
     }
     catch(e) {
-        e.code.should.not.equal('ECONNREFUSED', `${e.config.baseURL}${e.config.url} returns ${e.code}`);
-        e.code.should.not.equal('ECONNRESET', `${e.config.baseURL}${e.config.url} returns ${e.code}`);
-        return e.response;
+        // fetch zet de foutcode in e.cause.code, node:http in e.code
+        const code = e.cause?.code ?? e.code;
+        should.not.equal(code, 'ECONNREFUSED', `${config.url} returns ${code}`);
+        should.not.equal(code, 'ECONNRESET', `${config.url} returns ${code}`);
+        throw e;
     }
 }
 
 async function sendBevragenRequest(context, baseUrl, url, extraHeaders, dataTable, httpMethod) {
     const config = {
-        method: httpMethod,
-        url: url ? `/${url}` : '',
-        baseURL: baseUrl,
+        method: httpMethod.toUpperCase(),
+        url: combineUrl(baseUrl, url),
         data: createRequestBody(dataTable, baseUrl),
         headers: createHeaders(dataTable, extraHeaders)
     };
