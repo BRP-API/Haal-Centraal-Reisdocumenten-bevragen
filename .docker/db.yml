@@ -1,17 +1,36 @@
+# Lokale database voor ontwikkeling en acceptatietests.
+#
+# Het image wordt beheerd en gepubliceerd vanuit de repo brp-shared-test-containers
+# (.docker/testdata-db). Deze file is daar een kopie van, zonder de build-sectie.
+#
+# Starten met het gepubliceerde image (eerst `docker login ghcr.io`):
+#   docker compose -f .docker/db.yml up -d
+# Met pgAdmin (http://localhost:5433):
+#   docker compose -f .docker/db.yml --profile tools up -d
+# Stoppen van de container
+#   docker compose -f .docker/db.yml down
+# Stoppen van de container en aangemaakte volume verwijderen
+#   docker compose -f .docker/db.yml down -v
+#
+# Security: deze compose-file is alleen bedoeld voor lokaal gebruik en CI.
+# De standaardwachtwoorden en poortinstellingen zijn niet geschikt voor
+# gedeelde of productieomgevingen.
 services:
   postgres:
     container_name: db
-    image: postgres:17.7-alpine
-    restart: always
+    # Security: het image bevat het niet-openbare schema.sql en staat daarom in een
+    # private package (zie .docker/testdata-db/README.md in brp-shared-test-containers).
+    # Wil je een reproduceerbare, niet stilletjes wijzigende versie, pin dan een
+    # onveranderlijke tag (versie met tijdstempel of commit-SHA) via
+    # TESTDATA_DB_VERSION in plaats van `latest`.
+    image: ghcr.io/brp-api/brp-testdata-db:${TESTDATA_DB_VERSION:-latest}
+    restart: unless-stopped
     environment:
-      - POSTGRES_USER=root
-      - POSTGRES_PASSWORD=root
-    ports:
-      - 5432:5432
-    volumes:
-      - ./scripts/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
-    security_opt:
-      - no-new-privileges:true
+      # Security: root/root is een bewust zwakke standaard voor lokaal gebruik.
+      # Overschrijf via een .env-bestand of omgevingsvariabelen. Zet echte
+      # wachtwoorden nooit in deze file of in git.
+      - POSTGRES_USER=${POSTGRES_USER:-root}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-root}
     healthcheck:
       # Controleer via TCP (-h 127.0.0.1) i.p.v. de standaard unix socket.
       # Bij de eerste start draait postgres schema.sql met een tijdelijke server die
@@ -23,29 +42,68 @@ services:
       test:
         [
           "CMD-SHELL",
-          "pg_isready -h 127.0.0.1 -U root -d rvig_haalcentraal_testdata"
-        ]
+          "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d rvig_haalcentraal_testdata"]
       interval: 10s
       timeout: 5s
       retries: 12
-    networks:
-      - brp-api-network
-  
-  pgadmin:
-    container_name: pgadmin
-    image: dpage/pgadmin4:latest
-    profiles: ["tools"]
-    restart: always
-    environment:
-      - PGADMIN_DEFAULT_EMAIL=admin@haalcentraal.nl
-      - PGADMIN_DEFAULT_PASSWORD=root
     ports:
-      - 5433:80
+      # Security: alleen binden aan localhost. Zonder 127.0.0.1 publiceert Docker
+      # de poort op alle netwerkinterfaces, en is de database met de standaard-
+      # wachtwoorden bereikbaar vanaf het hele (wifi-)netwerk. Docker zet daarbij
+      # zelf firewallregels en omzeilt zo ook een host-firewall.
+      # Andere containers op brp-api-network gebruiken deze poort niet; die
+      # verbinden direct via `db:5432`.
+      - "127.0.0.1:5432:5432"
     security_opt:
+      # Security: voorkomt dat een proces in de container extra rechten krijgt via
+      # setuid/setgid-binaries (sudo, su) of file capabilities. Het image draait
+      # al als de gebruiker postgres (USER in het Dockerfile van het image); dit zorgt
+      # dat een proces daar niet alsnog root kan worden. Beperkt de schade als
+      # iemand code kan uitvoeren in de container (defense in depth).
+      # Let op: gebruik voor de datamap een volume, geen bind mount van root
+      # (zie .docker/testdata-db/README.md in brp-shared-test-containers).
       - no-new-privileges:true
     networks:
       - brp-api-network
 
+  pgadmin:
+    container_name: pgadmin
+    # Security: alleen het major-versienummer vastgezet, zodat beveiligingsupdates
+    # binnen 9.x vanzelf meekomen bij `docker compose pull`. Nadeel: het gedrag kan
+    # tussen pulls veranderen (zoals de automatische poortkeuze hieronder).
+    image: dpage/pgadmin4:9
+    # Alleen starten met `--profile tools`: geen extra beheerinterface als je hem
+    # niet nodig hebt (kleiner aanvalsoppervlak).
+    profiles: [tools]
+    restart: unless-stopped
+    environment:
+      # Security: zwakke standaard voor lokaal gebruik, net als bij postgres.
+      # Overschrijf via .env of omgevingsvariabelen.
+      - PGADMIN_DEFAULT_EMAIL=${PGADMIN_DEFAULT_EMAIL:-admin@haalcentraal.nl}
+      - PGADMIN_DEFAULT_PASSWORD=${PGADMIN_DEFAULT_PASSWORD:-root}
+      # Postfix (alleen voor e-mail zoals wachtwoordresets) start via sudo,
+      # wat met no-new-privileges faalt. Lokaal niet nodig, en een service minder
+      # betekent een kleiner aanvalsoppervlak.
+      - PGADMIN_DISABLE_POSTFIX=true
+      # Met no-new-privileges kan pgAdmin geen poort < 1024 binden en kiest de
+      # entrypoint zelf 8080. Expliciet vastzetten zodat de poortmapping klopt.
+      - PGADMIN_LISTEN_PORT=8080
+    ports:
+      # Security: alleen binden aan localhost; zie de toelichting bij postgres.
+      - "127.0.0.1:5433:8080"
+    security_opt:
+      # Security: zie de toelichting bij postgres. pgAdmin draait al als
+      # niet-root gebruiker (uid 5050); dit voorkomt dat die alsnog root wordt via sudo.
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - brp-api-network
+
 networks:
+  # Gedeeld netwerk met de andere BRP-services (bijv. autorisatie-protocollering-proxy).
+  # Security: elke container op dit netwerk kan de database bereiken via `db:5432`.
+  # Sluit hier alleen services op aan die de database echt nodig hebben.
   brp-api-network:
-   name: brp-api-network
+    name: brp-api-network
