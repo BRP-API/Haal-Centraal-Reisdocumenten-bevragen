@@ -119,7 +119,7 @@ class World {
             ['verblijfhistorie', 'brphistorie']
         ]);
 
-        this.context.logFileToAssert = './test-data/logs/brp-proxy.json';
+        this.context.logContainerName = '';
         this.context.downstreamApiDataPath = './test-data/DownstreamApi';
 
         this.addAcceptGezagVersionHeader = false;
