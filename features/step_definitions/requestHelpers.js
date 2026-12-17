@@ -1,5 +1,6 @@
 const { createGegevensgroepAutorisatie } = require('./autorisatie');
 const { toDateOrString } = require('./brpDatum');
+const { randomUUID } = require('node:crypto');
 const should = require('chai').should();
 const http = require('node:http');
 const https = require('node:https');
@@ -268,6 +269,24 @@ async function sendRequest(config) {
     }
 }
 
+/**
+ * Zorgt dat elke request een Request-ID header heeft. De API logt deze waarde als trace.id,
+ * waarmee na afloop van het scenario de bijbehorende logregels in de container log worden gevonden.
+ */
+function addRequestId(context, headers) {
+    const headerName = Object.keys(headers).find((name) => name.toLowerCase() === 'request-id');
+    let requestId = headerName === undefined ? undefined : headers[headerName];
+    if(!requestId) {
+        requestId = randomUUID();
+        headers[headerName ?? 'Request-ID'] = requestId;
+    }
+
+    if(context.requestIds === undefined) {
+        context.requestIds = [];
+    }
+    context.requestIds.push(requestId);
+}
+
 async function sendBevragenRequest(context, baseUrl, url, extraHeaders, dataTable, httpMethod) {
     const config = {
         method: httpMethod.toUpperCase(),
@@ -276,11 +295,14 @@ async function sendBevragenRequest(context, baseUrl, url, extraHeaders, dataTabl
         headers: createHeaders(dataTable, extraHeaders)
     };
 
-    globalThis.logger.info('request', config);
+    
 
     if(context.isStapDocumentatieScenario) {
-        return;
+      globalThis.logger.info('request', config);  
+      return;
     }
+    addRequestId(context, config.headers);
+    globalThis.logger.info('request', config);
 
     return await sendRequest(config);
 }
@@ -308,7 +330,6 @@ async function handleRequest(context, endpoint, dataTable, httpMethod='post') {
             waarde: '2'
         });
     }
-
     context.response = await sendBevragenRequest(context, url, endpoint, extraHeaders, dataTable, httpMethod);
 }
 
