@@ -49,6 +49,7 @@ function getGemeentecode(context, aanduiding) {
 
 const { addDefaultAutorisatieSettings,
         handleRequest } = require('./requestHelpers');
+const { metNietBeschikbareDatabaseIndienGevraagd } = require('./gegeven-stepdefs-logging');
 
 function initializeAfnemerIdAndGemeenteCode(context) {
     if(context.afnemerID === undefined) {
@@ -255,9 +256,10 @@ async function handleRequestWithParameters(context, endpoint, parametersDataTabl
 
     await execSqlStatements(context);
 
-    await handleRequest(context,
-                        mapEndpointToRelativeUrl(context, endpoint),
-                        parametersDataTable);
+    await metNietBeschikbareDatabaseIndienGevraagd(context, () =>
+        handleRequest(context,
+                      mapEndpointToRelativeUrl(context, endpoint),
+                      parametersDataTable));
 }
 
 When(/^([a-zA-Z-]*) wordt gezocht met de volgende parameters$/, async function (endpoint, dataTable) {

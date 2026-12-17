@@ -6,6 +6,7 @@ const { rollbackSqlStatements } = require('./postgresqlHelpers');
 const { rollback } = require('./postgresqlHelpers-2');
 const { resetGezagStubs } = require('./gezag-wiremock');
 const fs = require('node:fs');
+const { waitForLogLinesPerTraceId } = require('./containerLogHelpers');
 
 setWorldConstructor(World);
 
@@ -21,14 +22,15 @@ function persoonAanduidingenVerwijderen(personen) {
     }
 }
 
-After({tags: 'not @fout-case'}, function({ pickle }) {
+// Logging-scenario's gaan over de logregels; de response wordt daar niet gevalideerd.
+After({tags: 'not @fout-case and not @logging'}, function({ pickle }) {
     // tijdelijk in dan stap toegevoegde persoon aanduiding verwijderen
     persoonAanduidingenVerwijderen(this.context.expected?.personen);
 
     valideer200Response(this.context, !pickle.tags.map((t) => t.name).includes('@valideer-volgorde'));
 });
 
-After({tags: '@fout-case'}, function() {
+After({tags: '@fout-case and not @logging'}, function() {
     valideerProblemDetailsResponse(this.context);
 });
 
@@ -42,7 +44,8 @@ AfterAll(async function() {
     globalThis.logger.debug(`pool ended. Counts => total: ${globalThis.pool.totalCount}, idle: ${globalThis.pool.idleCount}, waiting: ${globalThis.pool.waitingCount}`);
 });
 
-Before(function({ pickle }) {
+Before(async function({ pickle }) {
+    this.context.requestIds = [];
     globalThis.scenario = {
         name: pickle.name,
         tags: pickle.tags.map((t) => t.name)
@@ -56,12 +59,13 @@ Before(function({ pickle }) {
     if(globalThis.pool === undefined) {
         globalThis.logger.debug('create db pool');
         globalThis.pool = new Pool(this.context.sql.poolConfig);
+        // Een idle verbinding die wordt verbroken (bijv. omdat de database wordt gestopt) mag het scenario niet laten falen.
+        // De pool verwijdert de verbinding zelf; de volgende query maakt een nieuwe verbinding.
+        globalThis.pool.on('error', (err) => globalThis.logger.info(`idle db-verbinding verbroken: ${err.message}`));
     }
-
-    if(this.context.logFileToAssert !== undefined && fs.existsSync(this.context.logFileToAssert)) {
-        const array = fs.readFileSync(this.context.logFileToAssert).toString().split("\n");
-        this.context.nrOfLogLines = array.length;
-    }
+    
+    this.context.scenarioStart = new Date().toISOString();
+    this.context.requestIds = [];
 
     this.context.baseUrl = this.context.apiUrl;
 
@@ -137,20 +141,25 @@ function rollbackTempfiles(context) {
     }
 }
 
+// per request worden 2 logregels gelogd: één met gemaskeerde PII gegevens en één zonder
+const EXPECTED_LOG_LINES_PER_REQUEST = 2;
 async function assertExpectedLogLines(context, logger, scenario) {
-    if(context.logFileToAssert !== undefined && fs.existsSync(context.logFileToAssert)) {
-        let array = fs.readFileSync(context.logFileToAssert).toString().split("\n");
-        if(context.nrOfLogLines + 1 != array.length) {
-            // wacht 50 ms en check vervolgens nog een keer of er een log regel is toegevoegd
-            await sleep(50);
-            array = fs.readFileSync(context.logFileToAssert).toString().split("\n");
-            if(context.nrOfLogLines + 1 !== array.length) {
-                logger.warn(`${scenario.name}. nr of loglines ${array.length} should be ${context.nrOfLogLines + 1}`);
-            }
+    if(!context.logContainerName || !context.requestIds?.length) {
+        return;
+    }
+
+    let counts;
+    try {
+        counts = await waitForLogLinesPerTraceId(context.logContainerName, context.scenarioStart, context.requestIds, EXPECTED_LOG_LINES_PER_REQUEST);
+    }
+    catch(e) {
+        logger.warn(`${scenario.name}. kan container log van '${context.logContainerName}' niet lezen: ${e.message}`);
+        return;
+    }
+
+    for(const [requestId, count] of counts) {
+        if(count !== EXPECTED_LOG_LINES_PER_REQUEST) {
+            logger.warn(`${scenario.name}. request ${requestId}: ${count} logregels, verwacht ${EXPECTED_LOG_LINES_PER_REQUEST}`);
         }
     }
-}
-
-function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-}
+  }
