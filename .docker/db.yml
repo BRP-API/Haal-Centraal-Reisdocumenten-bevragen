@@ -3,7 +3,9 @@
 # Het image wordt beheerd en gepubliceerd vanuit de repo brp-shared-test-containers
 # (.docker/testdata-db). Deze file is daar een kopie van, zonder de build-sectie.
 #
-# Starten met het gepubliceerde image (eerst `docker login ghcr.io`):
+# Eerst eenmalig inloggen bij GHCR, zie:
+#   https://github.com/BRP-API/brp-shared/blob/main/docs/ghcr-inloggen.md
+# Starten met het gepubliceerde image:
 #   docker compose -f .docker/db.yml up -d
 # Met pgAdmin (http://localhost:5433):
 #   docker compose -f .docker/db.yml --profile tools up -d
